@@ -13,6 +13,12 @@
 //
 // Uplink payload format (parsed by the gateway):
 //   NODE:TYPE:R1=..:R2=..:LED=..:UPTIME=..
+//
+// Downlink commands (from MQTT topic lora/gateway/downlink via the gateway):
+//   PING | STATUS | R1=ON|OFF | R2=ON|OFF | LED=ON|OFF
+//   Optional addressing: "NODE1:R1=ON" (only NODE1 acts) or "ALL:R1=ON".
+//   A bare command such as "R1=ON" is accepted by every node.
+// Replies (uplink TYPE): PONG (to PING), ACK (command done), NACK (unknown command)
 
 #include <SPI.h>
 #include <LoRa.h>
@@ -22,21 +28,28 @@
 #define LORA_DIO0 5    // D1
 
 #define LORA_FREQ        433E6
-#define NODE_ID          "NODE1"
+#define NODE_ID          "NODE1"      // keep UPPERCASE
 #define SEND_INTERVAL_MS 3000
+#define STATUS_LED       LED_BUILTIN  // GPIO2 on Wemos D1 mini, active LOW
 
-// Simulated node state (replace with real relay/LED pins later)
-String relay1 = "OFF";
-String relay2 = "OFF";
-String led    = "ON";
+// Simulated relays (replace with real pins later); the LED drives the onboard LED
+bool relay1 = false;
+bool relay2 = false;
+bool ledOn  = true;
 
 unsigned long lastSend = 0;
 
-void sendStatus() {
-  String message = String(NODE_ID) + ":STATUS" +
-                   ":R1=" + relay1 +
-                   ":R2=" + relay2 +
-                   ":LED=" + led +
+const char* onOff(bool v) { return v ? "ON" : "OFF"; }
+
+void applyOutputs() {
+  digitalWrite(STATUS_LED, ledOn ? LOW : HIGH);
+}
+
+void sendStatus(const char* type) {
+  String message = String(NODE_ID) + ":" + type +
+                   ":R1=" + onOff(relay1) +
+                   ":R2=" + onOff(relay2) +
+                   ":LED=" + onOff(ledOn) +
                    ":UPTIME=" + String(millis() / 1000);
 
   Serial.print("Sending: ");
@@ -47,6 +60,43 @@ void sendStatus() {
   LoRa.print(message);
   LoRa.endPacket();     // blocks until transmission is done
   LoRa.receive();       // go back to listening for downlink commands
+  lastSend = millis();
+}
+
+void handleCommand(String cmd) {
+  cmd.trim();
+  cmd.toUpperCase();
+
+  // Optional "NODE1:" or "ALL:" prefix
+  int colon = cmd.indexOf(':');
+  if (colon > 0) {
+    String target = cmd.substring(0, colon);
+    if (target != NODE_ID && target != "ALL") return;   // meant for another node
+    cmd = cmd.substring(colon + 1);
+  }
+
+  delay(100);   // give the gateway time to switch back to receive mode
+
+  if (cmd == "PING")   { sendStatus("PONG");   return; }
+  if (cmd == "STATUS") { sendStatus("STATUS"); return; }
+
+  bool known = true;
+  if      (cmd == "R1=ON")  relay1 = true;
+  else if (cmd == "R1=OFF") relay1 = false;
+  else if (cmd == "R2=ON")  relay2 = true;
+  else if (cmd == "R2=OFF") relay2 = false;
+  else if (cmd == "LED=ON")  ledOn = true;
+  else if (cmd == "LED=OFF") ledOn = false;
+  else known = false;
+
+  if (known) {
+    applyOutputs();
+    sendStatus("ACK");
+  } else {
+    Serial.print("Unknown command: ");
+    Serial.println(cmd);
+    sendStatus("NACK");
+  }
 }
 
 void checkDownlink() {
@@ -62,7 +112,7 @@ void checkDownlink() {
     Serial.print(LoRa.packetRssi());
     Serial.print(" dBm, SNR: ");
     Serial.println(LoRa.packetSnr());
-    // TODO: parse cmd here and drive relays/LED
+    handleCommand(cmd);
   }
 }
 
@@ -71,6 +121,9 @@ void setup() {
   delay(500);
   Serial.println();
   Serial.println("LoRa Node " NODE_ID);
+
+  pinMode(STATUS_LED, OUTPUT);
+  applyOutputs();
 
   LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
 
@@ -96,8 +149,7 @@ void setup() {
 
 void loop() {
   if (millis() - lastSend >= SEND_INTERVAL_MS) {
-    lastSend = millis();
-    sendStatus();
+    sendStatus("STATUS");
   }
   checkDownlink();
 }
