@@ -25,7 +25,7 @@ const int LORA_DIO0 = 26;
 
 // ---------------- Network / MQTT ----------------
 byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
-IPAddress mqtt_broker(192, 168, 50, 4);
+IPAddress mqtt_broker(192, 168, 50, 5);
 const int MQTT_PORT = 1883;
 
 const char* MQTT_PUB_TOPIC = "lora/gateway/uplink";
