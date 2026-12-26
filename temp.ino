@@ -4,6 +4,7 @@
  - keeps safe relay startup and efficient Preferences usage (open once)
  - retains Ethernet maintain/reinit and non-blocking reconnect/backoff
  - DOORBELLS: no buffering/saving. Ring is published only when MQTT is connected.
+ - Doorbell on GPIO 22 (button to GND), must be stable for 50 ms
 */
 
 #include <SPI.h>
@@ -31,7 +32,8 @@ const char* stateTopicBase  = "home/gate/relay/state"; // per-relay: home/gate/r
 //////////////////// Hardware ////////////////////
 const int relayPins[] = {32, 33, 25, 26, 27, 14};
 const int numRelays   = sizeof(relayPins) / sizeof(relayPins[0]);
-const int doorbellPin = 2; // INPUT_PULLUP
+const int doorbellPin = 22; // INPUT_PULLUP, button to GND
+const unsigned long doorbellStableMs = 50;
 
 //////////////////// Globals ////////////////////
 EthernetClient ethClient;
@@ -43,7 +45,6 @@ unsigned long lastReconnectAttempt = 0;
 unsigned long lastEthMaintain = 0;
 unsigned long lastEthReinit = 0;
 unsigned long lastBeatLocal = 0;
-unsigned long lastDoorbellDebounce = 0;
 unsigned long lastOnlineTime = 0;
 bool linkWasDown = false;
 
@@ -259,6 +260,33 @@ void reconnect() {
   }
 }
 
+//////////////////// Doorbell ////////////////////
+// Rings once per press. The input must stay unchanged for doorbellStableMs.
+void handleDoorbell() {
+  static bool lastRaw = HIGH;
+  static bool stableState = HIGH;
+  static unsigned long changedAt = 0;
+
+  bool raw = digitalRead(doorbellPin);
+  if (raw != lastRaw) {
+    lastRaw = raw;
+    changedAt = millis();
+  }
+
+  if (millis() - changedAt >= doorbellStableMs && raw != stableState) {
+    stableState = raw;
+    if (stableState == LOW) {
+      if (client.connected()) {
+        client.publish(bellTopic, "Ring");
+        Serial.println("Doorbell pressed -> Ring published");
+      } else {
+        // Do not buffer. Log only and drop the event to avoid false rings later.
+        Serial.println("Doorbell pressed but MQTT not connected -> dropping (no buffer)");
+      }
+    }
+  }
+}
+
 //////////////////// Setup/Loop ////////////////////
 void setup() {
   Serial.begin(115200);
@@ -301,7 +329,6 @@ void setup() {
   lastEthReinit = millis();
   lastOnlineTime = millis(); // assume online at start until proven otherwise
   lastBeatLocal = millis();
-  lastDoorbellDebounce = 0;
 }
 
 void loop() {
@@ -315,20 +342,8 @@ void loop() {
   if (!client.connected()) reconnect();
   client.loop();
 
-  // Doorbell with basic debounce
-  static bool lastBtn = HIGH;
-  bool cur = digitalRead(doorbellPin);
-  if (lastBtn == HIGH && cur == LOW && (millis() - lastDoorbellDebounce) > 200) {
-    if (client.connected()) {
-      client.publish(bellTopic, "Ring");
-      Serial.println("Doorbell pressed -> Ring published");
-    } else {
-      // Do not buffer. Log only and drop the event to avoid false rings later.
-      Serial.println("Doorbell pressed but MQTT not connected -> dropping (no buffer)");
-    }
-    lastDoorbellDebounce = millis();
-  }
-  lastBtn = cur;
+  // Doorbell with stable-state debounce
+  handleDoorbell();
 
   // Heartbeat every 30s (retained "online")
   sendHeartbeatIfNeeded();
